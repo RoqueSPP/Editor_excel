@@ -27,15 +27,22 @@ input[type=file]{display:none}
 #tabs{display:flex;gap:4px;padding:0 16px;overflow-x:auto}
 #tabs button{border-radius:8px 8px 0 0;border-bottom:none;white-space:nowrap}
 #tabs button.on{background:var(--accent);color:var(--accent-t);border-color:var(--accent)}
-.wrap{margin:0 16px 16px;overflow:auto;max-height:68vh;border:1px solid var(--border);border-radius:0 8px 8px 8px;background:var(--surface)}
-table{border-collapse:collapse;font-size:14px}
-th{position:sticky;top:0;background:var(--head);color:var(--muted);font-weight:600;z-index:1}
+#tabs button.hid{font-style:italic;opacity:.7}
+
+/* A grade é sempre "papel branco": as cores da planilha foram escolhidas para fundo claro
+   e ficariam ilegíveis se herdassem o tema escuro da página. */
+.wrap{margin:0 16px 16px;overflow:auto;max-height:68vh;border:1px solid var(--border);border-radius:0 8px 8px 8px;background:#fff}
+table{border-collapse:collapse;table-layout:fixed;color:#000;font:11pt/1.2 Calibri,Carlito,"Segoe UI",Arial,sans-serif}
+th{position:sticky;top:0;background:var(--head);color:var(--muted);font:600 12px system-ui,sans-serif;border:1px solid var(--border);padding:3px 0;z-index:1}
 th.rn{left:0;z-index:2}
-td.rn{position:sticky;left:0;background:var(--head);color:var(--muted);text-align:center}
-th,td{border:1px solid var(--border);padding:4px 8px;min-width:90px;max-width:320px}
-td.rn,th.rn{min-width:44px}
-td[contenteditable]{outline:none;white-space:pre-wrap}
-td[contenteditable]:focus{background:var(--sel);box-shadow:inset 0 0 0 2px var(--accent)}
+td.rn{position:sticky;left:0;background:var(--head);color:var(--muted);font:12px system-ui,sans-serif;text-align:center;border:1px solid var(--border);z-index:1}
+td.c{padding:0 3px;overflow:hidden;white-space:nowrap;vertical-align:bottom;outline:none}
+/* Linhas de grade via sombra, e não via borda: com border-collapse, uma borda cinza
+   da célula vizinha poderia "vencer" a borda real definida na planilha. */
+td.g{box-shadow:inset -1px -1px 0 #e1e1e1}
+td.sp{overflow:visible}
+td.wr{white-space:pre-wrap;overflow-wrap:anywhere}
+td.c:focus{white-space:pre-wrap;overflow:hidden;box-shadow:inset 0 0 0 2px #1f7a4d;background-color:#f3fbf6}
 #status{padding:0 16px 16px;color:var(--muted);font-size:13px}
 </style>
 </head>
@@ -61,127 +68,451 @@ td[contenteditable]:focus{background:var(--sel);box-shadow:inset 0 0 0 2px var(-
 <div class="wrap" id="wrap" hidden><table id="grid"></table></div>
 <div id="status"></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<!-- ExcelJS lê e grava estilos (fonte, cores, bordas, larguras, mesclagens).
+     SheetJS fica só para abrir .xls/.csv e para aplicar formatos de número (SSF). -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js" integrity="sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" integrity="sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw" crossorigin="anonymous"></script>
 <script>
 const $ = id => document.getElementById(id);
-let sheets = {}, order = [], cur = null, sel = {r:0,c:0}, fname = "planilha.xlsx", handle = null;
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-function colName(n){let s="";n++;while(n>0){const m=(n-1)%26;s=String.fromCharCode(65+m)+s;n=Math.floor((n-1)/26);}return s;}
-function setStatus(t){$("status").textContent=t;}
-function enable(){["save","saveChanges","addRow","delRow","addCol","delCol","addSheet"].forEach(i=>$(i).disabled=!cur);}
+let wb = null;            // ExcelJS.Workbook: guarda valores e estilos, por isso salvar preserva a formatação
+let cur = 0;              // índice da aba visível
+let sel = {r:1, c:1};     // célula selecionada (base 1, como no Excel)
+let fname = "planilha.xlsx", handle = null;
+let needsRecalc = false;  // fórmula editada sem resultado em cache: o Excel precisa recalcular ao abrir
 
-function load(file){
-  fname = file.name.replace(/\.(xls|xlsm|csv)$/i,".xlsx");
-  const r = new FileReader();
-  r.onload = e => {
-    try{
-      const wb = XLSX.read(e.target.result,{type:"array"});
-      sheets = {}; order = wb.SheetNames.slice();
-      order.forEach(n=>{
-        const d = XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:""});
-        sheets[n] = d.length ? d : [[""]];
-      });
-      cur = order[0]; sel = {r:0,c:0};
-      $("drop").hidden = true; enable(); render();
-      setStatus("Arquivo carregado: "+file.name);
-    }catch(err){setStatus("Não foi possível ler o arquivo: "+err.message);}
-  };
-  r.readAsArrayBuffer(file);
+// ---------- Cores ----------
+
+// Tema padrão do Office, usado quando o arquivo não traz o próprio tema.
+// A ordem segue o índice "theme" das células: lt1, dk1, lt2, dk2, accent1..6, hlink, folHlink.
+const DEFAULT_THEME = ["FFFFFF","000000","E7E6E6","44546A","4472C4","ED7D31","A5A5A5","FFC000","5B9BD5","70AD47","0563C1","954F72"];
+// Paleta legada "indexed" (arquivos antigos ou gerados por outras ferramentas ainda a usam).
+const INDEXED = ("000000 FFFFFF FF0000 00FF00 0000FF FFFF00 FF00FF 00FFFF 000000 FFFFFF FF0000 00FF00 0000FF FFFF00 FF00FF 00FFFF "+
+  "800000 008000 000080 808000 800080 008080 C0C0C0 808080 9999FF 993366 FFFFCC CCFFFF 660066 FF8080 0066CC CCCCFF "+
+  "000080 FF00FF FFFF00 00FFFF 800080 800000 008080 0000FF 00CCFF CCFFFF CCFFCC FFFF99 99CCFF FF99CC CC99FF FFCC99 "+
+  "3366FF 33CCCC 99CC00 FFCC00 FF9900 FF6600 666699 969696 003366 339966 003300 333300 993300 993366 333399 333333 000000 FFFFFF").split(" ");
+let themeColors = DEFAULT_THEME;
+
+function readTheme(){
+  try{
+    const xml = wb._themes && wb._themes.theme1;
+    if(!xml) return DEFAULT_THEME;
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const scheme = doc.getElementsByTagNameNS("*", "clrScheme")[0];
+    const hex = [...scheme.children].map(el => {
+      const c = el.firstElementChild;
+      return c.getAttribute("lastClr") || c.getAttribute("val") || "000000";
+    });
+    // No XML a ordem é dk1, lt1, dk2, lt2; o índice usado nas células inverte cada par.
+    return [hex[1], hex[0], hex[3], hex[2], ...hex.slice(4)];
+  }catch{ return DEFAULT_THEME; }
 }
 
-function newBook(){
-  sheets = {"Planilha1": Array.from({length:20},()=>Array(8).fill(""))};
-  order = ["Planilha1"]; cur = "Planilha1"; handle = null; fname = "planilha.xlsx"; sel = {r:0,c:0};
-  $("drop").hidden = true; enable(); render(); setStatus("Nova planilha criada.");
+// Aproximação em RGB do "tint" do Excel (que usa HSL); a diferença é imperceptível na prática.
+function applyTint(hex, t){
+  if(!t) return hex;
+  const n = parseInt(hex, 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255]
+    .map(v => Math.round(t < 0 ? v * (1 + t) : v + (255 - v) * t).toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function cssColor(c){
+  if(!c) return null;
+  if(c.argb) return "#" + c.argb.slice(-6);
+  if(c.theme !== undefined) return "#" + applyTint(themeColors[c.theme] || "000000", c.tint);
+  if(c.indexed !== undefined) return "#" + (INDEXED[c.indexed] || "000000");
+  return null;
+}
+
+function fillColor(fill){
+  if(!fill) return null;
+  if(fill.type === "pattern"){
+    if(!fill.pattern || fill.pattern === "none") return null;
+    return cssColor(fill.fgColor) || cssColor(fill.bgColor);
+  }
+  if(fill.type === "gradient" && fill.stops && fill.stops.length) return cssColor(fill.stops[0].color);
+  return null;
+}
+
+// ---------- Valores e formatos ----------
+
+const EXCEL_EPOCH = Date.UTC(1899, 11, 30);
+const toSerial = d => (d.getTime() - EXCEL_EPOCH) / 86400000;
+
+// Formatos internos do Excel que dependem da localidade: o arquivo guarda a versão americana.
+const LOCALE_FMT = {"mm-dd-yy":"dd/mm/yyyy", "m/d/yy h:mm":"dd/mm/yyyy hh:mm"};
+
+const isFormula = v => v && typeof v === "object" && !(v instanceof Date) && (v.formula !== undefined || v.sharedFormula !== undefined);
+
+// Reduz os vários formatos de valor do ExcelJS (rich text, link, fórmula, erro) a um valor simples.
+function plainValue(v){
+  if(v == null || v instanceof Date || typeof v !== "object") return v;
+  if(v.richText) return v.richText.map(t => t.text).join("");
+  if(isFormula(v)) return plainValue(v.result);
+  if(v.hyperlink !== undefined) return plainValue(v.text);
+  if(v.error) return v.error;
+  return String(v);
+}
+
+function formatNumber(p, fmt){
+  const n = p instanceof Date ? toSerial(p) : p;
+  fmt = LOCALE_FMT[fmt] || fmt || (p instanceof Date ? "dd/mm/yyyy" : "General");
+  try{
+    const s = XLSX.SSF.format(fmt, n);
+    if(XLSX.SSF.is_date(fmt)) return s;
+    // SSF formata no padrão americano; trocar os separadores deixa "1.234,56" como no Excel em pt-BR.
+    return s.replace(/[.,]/g, m => m === "." ? "," : ".");
+  }catch{ return String(n); }
+}
+
+function displayText(v, numFmt, formulaText){
+  const p = plainValue(v);
+  if(p == null || p === "") return isFormula(v) && v.result === undefined ? "=" + formulaText : "";
+  if(typeof p === "boolean") return p ? "VERDADEIRO" : "FALSO";
+  if(typeof p === "number" || p instanceof Date) return formatNumber(p, numFmt);
+  return String(p);
+}
+
+// Texto mostrado durante a edição: fórmula crua e números sem máscara, como na barra de fórmulas.
+function rawText(cell){
+  const v = cell.value;
+  if(isFormula(v)) return "=" + cell.formula;
+  const p = plainValue(v);
+  if(p == null) return "";
+  if(p instanceof Date){
+    const s = toSerial(p);
+    return XLSX.SSF.format(s % 1 ? "dd/mm/yyyy hh:mm:ss" : "dd/mm/yyyy", s);
+  }
+  if(typeof p === "number") return String(p).replace(".", ",");
+  if(typeof p === "boolean") return p ? "VERDADEIRO" : "FALSO";
+  return String(p);
+}
+
+function parseInput(txt){
+  const t = txt.trim();
+  if(t === "") return null;
+  if(t.startsWith("=") && t.length > 1){ needsRecalc = true; return {formula: t.slice(1)}; }
+  if(/^-?\d+(,\d+)?$/.test(t)) return Number(t.replace(",", "."));
+  if(/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) return Number(t.replace(/\./g, "").replace(",", "."));
+  if(/^-?\d+\.\d+$/.test(t)) return Number(t);
+  const d = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?: (\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  // Datas em UTC porque o ExcelJS converte Date para número de série sem fuso.
+  if(d) return new Date(Date.UTC(+d[3], d[2] - 1, +d[1], +(d[4] || 0), +(d[5] || 0), +(d[6] || 0)));
+  if(/^verdadeiro$/i.test(t)) return true;
+  if(/^falso$/i.test(t)) return false;
+  return txt;
+}
+
+// ---------- Estilo das células ----------
+
+const BORDER = {thin:"1px solid", hair:"1px dotted", dotted:"1px dotted", dashed:"1px dashed", dashDot:"1px dashed",
+  dashDotDot:"1px dashed", medium:"2px solid", mediumDashed:"2px dashed", mediumDashDot:"2px dashed",
+  mediumDashDotDot:"2px dashed", slantDashDot:"2px dashed", thick:"3px solid", double:"3px double"};
+const H_ALIGN = {centerContinuous:"center", fill:"left", distributed:"justify"};
+const V_ALIGN = {middle:"middle", top:"top", bottom:"bottom"};
+
+function cellCss(st, p){
+  const s = [], f = st.font || {}, a = st.alignment || {}, b = st.border || {};
+  if(f.bold) s.push("font-weight:700");
+  if(f.italic) s.push("font-style:italic");
+  const deco = [f.underline && f.underline !== "none" && "underline", f.strike && "line-through"].filter(Boolean);
+  if(deco.length) s.push("text-decoration:" + deco.join(" "));
+  if(f.size) s.push(`font-size:${f.size}pt`);
+  if(f.name) s.push(`font-family:"${f.name.replace(/"/g, "")}",Calibri,Carlito,Arial,sans-serif`);
+  const fc = cssColor(f.color); if(fc) s.push("color:" + fc);
+  const bg = fillColor(st.fill); if(bg) s.push("background-color:" + bg);
+  // Sem alinhamento explícito, o Excel alinha números à direita e booleanos ao centro.
+  const h = a.horizontal || (typeof p === "number" || p instanceof Date ? "right" : typeof p === "boolean" ? "center" : "left");
+  s.push("text-align:" + (H_ALIGN[h] || h));
+  if(a.vertical) s.push("vertical-align:" + (V_ALIGN[a.vertical] || "middle"));
+  if(a.indent) s.push(`padding-left:${3 + a.indent * 9}px`);
+  for(const side of ["top", "right", "bottom", "left"]){
+    const bs = b[side];
+    if(bs && bs.style) s.push(`border-${side}:${BORDER[bs.style] || "1px solid"} ${cssColor(bs.color) || "#000"}`);
+  }
+  return {css: s.join(";"), hasFill: !!bg, wrap: !!a.wrapText, left: h === "left" || h === "general"};
+}
+
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const findCell = (ws, r, c) => { const row = ws.findRow(r); return row && row.findCell(c); };
+const isEmpty = cell => !cell || plainValue(cell.value) == null || plainValue(cell.value) === "";
+
+// Monta classe, estilo e texto de uma célula sem criá-la no ExcelJS:
+// getCell() criaria células vazias que iriam parar no arquivo salvo.
+function cellView(ws, r, c, ctx){
+  const row = ws.findRow(r), cell = row && row.findCell(c);
+  const colDef = ctx.cols[c - 1];
+  const st = cell ? cell.style : (row && row.style && Object.keys(row.style).length ? row.style : (colDef && colDef.style) || {});
+  const v = cell ? cell.value : null, p = plainValue(v);
+  const look = cellCss(st, p);
+  const cls = ["c"];
+  if(ctx.showGrid && !look.hasFill) cls.push("g");
+  if(look.wrap) cls.push("wr");
+  // Texto longo "vaza" para a direita quando a vizinha está vazia, como no Excel.
+  else if(typeof p === "string" && look.left && !ctx.merged.has(r + "," + c) && isEmpty(findCell(ws, r, c + 1))) cls.push("sp");
+  return {cls: cls.join(" "), css: look.css, text: displayText(v, st.numFmt, cell && isFormula(v) ? cell.formula : "")};
+}
+
+// ---------- Renderização ----------
+
+const colPx = w => w ? Math.round(w * 7 + 5) : 64;   // largura do Excel em "caracteres" → pixels
+const ROWNUM_W = 44;
+
+function mergeInfo(ws){
+  const master = new Map(), covered = new Set(), merged = new Set();
+  // _merges é interno, mas evita montar ws.model (que serializa a aba inteira) a cada renderização.
+  Object.values(ws._merges || {}).forEach(m => {
+    const {top, left, bottom, right} = m.model;
+    master.set(top + "," + left, {rs: bottom - top + 1, cs: right - left + 1});
+    for(let r = top; r <= bottom; r++) for(let c = left; c <= right; c++){
+      merged.add(r + "," + c);
+      if(r !== top || c !== left) covered.add(r + "," + c);
+    }
+  });
+  return {master, covered, merged};
+}
+
+function context(ws){
+  const views = ws.views && ws.views[0];
+  return {cols: ws.columns || [], showGrid: !(views && views.showGridLines === false), ...mergeInfo(ws)};
+}
+
+function renderTabs(){
+  $("tabs").innerHTML = wb.worksheets.map((ws, i) =>
+    `<button data-i="${i}" class="${i === cur ? "on" : ""} ${ws.state && ws.state !== "visible" ? "hid" : ""}">${esc(ws.name)}</button>`).join("");
 }
 
 function render(){
-  const d = sheets[cur], cols = Math.max(1,...d.map(r=>r.length));
-  d.forEach(r=>{while(r.length<cols) r.push("");});
-  $("tabs").innerHTML = order.map(n=>`<button data-s="${n.replace(/"/g,"&quot;")}" class="${n===cur?"on":""}">${n.replace(/</g,"&lt;")}</button>`).join("");
-  let h = '<thead><tr><th class="rn"></th>';
-  for(let c=0;c<cols;c++) h += `<th>${colName(c)}</th>`;
-  h += "</tr></thead><tbody>";
-  d.forEach((row,r)=>{
-    h += `<tr><td class="rn">${r+1}</td>`;
-    row.forEach((v,c)=>{h += `<td contenteditable="plaintext-only" data-r="${r}" data-c="${c}">${String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;")}</td>`;});
-    h += "</tr>";
-  });
-  $("grid").innerHTML = h + "</tbody>";
+  const ws = wb.worksheets[cur], ctx = context(ws);
+  renderTabs();
+  const nRows = Math.max(ws.rowCount + 5, 20), nCols = Math.max(ws.columnCount + 2, 8);
+  const defW = colPx(ws.properties.defaultColWidth);
+  const defH = Math.round((ws.properties.defaultRowHeight || 15) * 4 / 3);
+
+  const visibleCols = [];
+  let total = ROWNUM_W, colgroup = `<col style="width:${ROWNUM_W}px">`, head = '<thead><tr><th class="rn"></th>';
+  for(let c = 1; c <= nCols; c++){
+    const def = ctx.cols[c - 1];
+    if(def && def.hidden) continue;
+    const w = def && def.width ? colPx(def.width) : defW;
+    visibleCols.push(c); total += w;
+    colgroup += `<col style="width:${w}px">`;
+    head += `<th>${colName(c)}</th>`;
+  }
+
+  let body = "<tbody>";
+  for(let r = 1; r <= nRows; r++){
+    const row = ws.findRow(r);
+    if(row && row.hidden) continue;
+    const h = row && row.height ? Math.round(row.height * 4 / 3) : defH;
+    body += `<tr style="height:${h}px"><td class="rn">${r}</td>`;
+    for(const c of visibleCols){
+      const key = r + "," + c;
+      if(ctx.covered.has(key)) continue;
+      const m = ctx.master.get(key), v = cellView(ws, r, c, ctx);
+      const span = m ? ` rowspan="${m.rs}" colspan="${m.cs}"` : "";
+      body += `<td contenteditable="plaintext-only" data-r="${r}" data-c="${c}"${span} class="${v.cls}" style="${esc(v.css)}">${esc(v.text)}</td>`;
+    }
+    body += "</tr>";
+  }
+
+  const grid = $("grid");
+  grid.style.width = total + "px";
+  grid.innerHTML = `<colgroup>${colgroup}</colgroup>${head}</tr></thead>${body}</tbody>`;
   $("wrap").hidden = false;
-  const cell = document.querySelector(`td[data-r="${sel.r}"][data-c="${sel.c}"]`);
+  const cell = tdAt(sel.r, sel.c);
   if(cell) cell.focus();
 }
 
-$("tabs").addEventListener("click",e=>{const b=e.target.closest("button");if(b){cur=b.dataset.s;sel={r:0,c:0};render();}});
-$("grid").addEventListener("focusin",e=>{const t=e.target;if(t.dataset&&t.dataset.r!==undefined)sel={r:+t.dataset.r,c:+t.dataset.c};});
-$("grid").addEventListener("input",e=>{
-  const t=e.target; if(t.dataset.r===undefined) return;
-  const v = t.textContent;
-  sheets[cur][+t.dataset.r][+t.dataset.c] = /^-?(0|[1-9]\d*)(\.\d+)?$/.test(v.trim()) ? Number(v) : v;
-});
-$("grid").addEventListener("keydown",e=>{
-  const t=e.target; if(t.dataset.r===undefined) return;
-  let r=+t.dataset.r,c=+t.dataset.c,m=true;
-  if(e.key==="Enter"&&!e.shiftKey) r++;
-  else if(e.key==="ArrowDown") r++;
-  else if(e.key==="ArrowUp") r--;
-  else if(e.key==="Tab") c+=e.shiftKey?-1:1;
-  else m=false;
-  if(!m) return;
-  e.preventDefault();
-  const n=document.querySelector(`td[data-r="${r}"][data-c="${c}"]`); if(n) n.focus();
+function colName(n){ let s = ""; while(n > 0){ const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+const tdAt = (r, c) => document.querySelector(`#grid td[data-r="${r}"][data-c="${c}"]`);
+function setStatus(t){ $("status").textContent = t; }
+function enable(){ ["save","saveChanges","addRow","delRow","addCol","delCol","addSheet"].forEach(i => $(i).disabled = !wb); }
+
+// ---------- Abrir / criar ----------
+
+async function load(file){
+  fname = file.name.replace(/\.(xls|xlsm|csv)$/i, ".xlsx");
+  try{
+    const buf = await file.arrayBuffer();
+    if(/\.xls[xm]$/i.test(file.name)){
+      wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buf);
+    }else{
+      // ExcelJS não lê .xls nem CSV no navegador; o SheetJS converte mantendo valores, fórmulas e formatos de número.
+      wb = fromSheetJs(XLSX.read(buf, {type: "array", cellNF: true}));
+    }
+    themeColors = readTheme();
+    cur = 0; sel = {r:1, c:1}; needsRecalc = false;
+    $("drop").hidden = true; enable(); render();
+    setStatus("Arquivo carregado: " + file.name);
+  }catch(err){ setStatus("Não foi possível ler o arquivo: " + err.message); }
+}
+
+function fromSheetJs(sjs){
+  const book = new ExcelJS.Workbook();
+  sjs.SheetNames.forEach(n => {
+    const src = sjs.Sheets[n], dst = book.addWorksheet(n.slice(0, 31));
+    if(!src["!ref"]) return;
+    const range = XLSX.utils.decode_range(src["!ref"]);
+    for(let R = range.s.r; R <= range.e.r; R++) for(let C = range.s.c; C <= range.e.c; C++){
+      const sc = src[XLSX.utils.encode_cell({r: R, c: C})];
+      if(!sc || sc.t === "z") continue;
+      const v = sc.t === "e" ? {error: sc.w} : sc.v;
+      const cell = dst.getCell(R + 1, C + 1);
+      cell.value = sc.f ? {formula: sc.f, result: v} : v;
+      if(sc.z && sc.z !== "General") cell.numFmt = sc.z;
+    }
+    (src["!merges"] || []).forEach(m => dst.mergeCells(m.s.r + 1, m.s.c + 1, m.e.r + 1, m.e.c + 1));
+    (src["!cols"] || []).forEach((col, i) => { if(col && col.wch) dst.getColumn(i + 1).width = col.wch; });
+  });
+  return book;
+}
+
+function newBook(){
+  wb = new ExcelJS.Workbook();
+  wb.addWorksheet("Planilha1");
+  themeColors = DEFAULT_THEME; cur = 0; sel = {r:1, c:1}; handle = null; fname = "planilha.xlsx"; needsRecalc = false;
+  $("drop").hidden = true; enable(); render(); setStatus("Nova planilha criada.");
+}
+
+// ---------- Edição ----------
+
+const grid = $("grid");
+
+grid.addEventListener("focusin", e => {
+  const td = e.target;
+  if(td.dataset.r === undefined) return;
+  sel = {r: +td.dataset.r, c: +td.dataset.c};
+  const cell = findCell(wb.worksheets[cur], sel.r, sel.c);
+  td.dataset.raw = cell ? rawText(cell) : "";
+  td.textContent = td.dataset.raw;
 });
 
-$("addRow").onclick=()=>{const d=sheets[cur];d.splice(sel.r+1,0,Array(d[0].length).fill(""));sel.r++;render();};
-$("delRow").onclick=()=>{const d=sheets[cur];if(d.length<=1)return;d.splice(sel.r,1);sel.r=Math.min(sel.r,d.length-1);render();};
-$("addCol").onclick=()=>{sheets[cur].forEach(r=>r.splice(sel.c+1,0,""));sel.c++;render();};
-$("delCol").onclick=()=>{const d=sheets[cur];if(d[0].length<=1)return;d.forEach(r=>r.splice(sel.c,1));sel.c=Math.min(sel.c,d[0].length-1);render();};
-$("addSheet").onclick=()=>{
-  let i=order.length+1,n="Planilha"+i;while(sheets[n])n="Planilha"+(++i);
-  sheets[n]=Array.from({length:20},()=>Array(8).fill(""));order.push(n);cur=n;sel={r:0,c:0};render();
+grid.addEventListener("focusout", e => commit(e.target));
+
+function commit(td){
+  if(td.dataset.raw === undefined) return;
+  const ws = wb.worksheets[cur], r = +td.dataset.r, c = +td.dataset.c;
+  if(td.textContent !== td.dataset.raw){
+    // Atribuir só .value mantém o estilo da célula intacto.
+    ws.getCell(r, c).value = parseInput(td.textContent);
+  }
+  delete td.dataset.raw;
+  if(!td.isConnected) return;
+  const ctx = context(ws);
+  refreshCell(td, ws, r, c, ctx);
+  // A célula à esquerda pode ganhar ou perder o "vazamento" de texto.
+  const left = tdAt(r, c - 1);
+  if(left && left !== document.activeElement) refreshCell(left, ws, r, c - 1, ctx);
+}
+
+function refreshCell(td, ws, r, c, ctx){
+  const v = cellView(ws, r, c, ctx);
+  td.className = v.cls; td.style.cssText = v.css; td.textContent = v.text;
+}
+
+// Avança na direção pedida pulando linhas/colunas ocultas e células cobertas por mesclagem.
+function move(r, c, dr, dc){
+  for(let i = 0; i < 500; i++){
+    r += dr; c += dc;
+    if(r < 1 || c < 1) return;
+    const td = tdAt(r, c);
+    if(td){ td.focus(); return; }
+  }
+}
+
+grid.addEventListener("keydown", e => {
+  const td = e.target;
+  if(td.dataset.r === undefined) return;
+  const r = +td.dataset.r, c = +td.dataset.c;
+  if(e.key === "Escape"){ td.textContent = td.dataset.raw; td.blur(); return; }
+  const dir = (e.key === "Enter" && !e.shiftKey) || e.key === "ArrowDown" ? [1, 0]
+    : e.key === "ArrowUp" ? [-1, 0]
+    : e.key === "Tab" ? [0, e.shiftKey ? -1 : 1]
+    : null;
+  if(!dir) return;
+  e.preventDefault();
+  move(r, c, dir[0], dir[1]);
+});
+
+$("tabs").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if(b){ cur = +b.dataset.i; sel = {r:1, c:1}; render(); }
+});
+
+// O ExcelJS não desloca mesclagens ao inserir/excluir linhas e colunas; avisar evita surpresa no arquivo salvo.
+function warnMerges(){
+  if(Object.keys(wb.worksheets[cur]._merges || {}).length)
+    setStatus("Atenção: esta aba tem células mescladas, que não são deslocadas ao inserir ou excluir linhas e colunas.");
+}
+
+$("addRow").onclick = () => { wb.worksheets[cur].insertRow(sel.r + 1, [], "i"); sel.r++; render(); warnMerges(); };
+$("delRow").onclick = () => { wb.worksheets[cur].spliceRows(sel.r, 1); sel.r = Math.max(1, sel.r - 1); render(); warnMerges(); };
+$("addCol").onclick = () => { wb.worksheets[cur].spliceColumns(sel.c + 1, 0, []); sel.c++; render(); warnMerges(); };
+$("delCol").onclick = () => { wb.worksheets[cur].spliceColumns(sel.c, 1); sel.c = Math.max(1, sel.c - 1); render(); warnMerges(); };
+$("addSheet").onclick = () => {
+  const names = new Set(wb.worksheets.map(w => w.name));
+  let i = wb.worksheets.length + 1;
+  while(names.has("Planilha" + i)) i++;
+  wb.addWorksheet("Planilha" + i);
+  cur = wb.worksheets.length - 1; sel = {r:1, c:1}; render();
 };
-function buildWb(){
-  const wb=XLSX.utils.book_new();
-  order.forEach(n=>XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(sheets[n]),n.slice(0,31)));
-  return wb;
+
+// ---------- Salvar ----------
+
+async function buildBuffer(){
+  if(needsRecalc){
+    wb.calcProperties = wb.calcProperties || {};
+    wb.calcProperties.fullCalcOnLoad = true;
+  }
+  return wb.xlsx.writeBuffer();
 }
-function download(note){
-  XLSX.writeFile(buildWb(),fname);
-  setStatus((note||"")+" Cópia baixada: "+fname+" (formatação e fórmulas originais não são preservadas).");
+
+async function download(note){
+  const blob = new Blob([await buildBuffer()], {type: XLSX_MIME});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = fname; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setStatus((note ? note + " " : "") + "Cópia baixada: " + fname + " (gráficos, tabelas dinâmicas e macros não são preservados).");
 }
-$("save").onclick=()=>download("");
-$("saveChanges").onclick=async()=>{
+
+$("save").onclick = () => download("");
+$("saveChanges").onclick = async () => {
   if(handle){
     try{
-      const out=XLSX.write(buildWb(),{bookType:"xlsx",type:"array"});
-      const w=await handle.createWritable();
+      const out = await buildBuffer();
+      const w = await handle.createWritable();
       await w.write(out); await w.close();
-      setStatus("Alterações salvas em "+handle.name+" às "+new Date().toLocaleTimeString("pt-BR")+".");
+      setStatus("Alterações salvas em " + handle.name + " às " + new Date().toLocaleTimeString("pt-BR") + ".");
       return;
     }catch(err){
-      download("Não foi possível gravar no arquivo original ("+err.message+").");
-      return;
+      return download("Não foi possível gravar no arquivo original (" + err.message + ").");
     }
   }
   download("Este navegador ou arquivo não permite gravar no original.");
 };
-$("new").onclick=newBook;
-document.querySelector("label.btn.primary").addEventListener("click",async e=>{
+
+$("new").onclick = newBook;
+document.querySelector("label.btn.primary").addEventListener("click", async e => {
   if(!window.showOpenFilePicker) return;
   e.preventDefault();
   try{
-    const [h]=await showOpenFilePicker({types:[{description:"Planilhas",accept:{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":[".xlsx",".xlsm"],"application/vnd.ms-excel":[".xls"],"text/csv":[".csv"]}}]});
-    const f=await h.getFile();
+    const [h] = await showOpenFilePicker({types: [{description: "Planilhas", accept: {
+      [XLSX_MIME]: [".xlsx", ".xlsm"], "application/vnd.ms-excel": [".xls"], "text/csv": [".csv"]}}]});
+    const f = await h.getFile();
+    handle = /\.xlsx$/i.test(f.name) ? h : null;
     load(f);
-    handle=/\.xlsx$/i.test(f.name)?h:null;
-  }catch(err){ if(err.name!=="AbortError") $("file").click(); }
+  }catch(err){ if(err.name !== "AbortError") $("file").click(); }
 });
-$("file").onchange=e=>{if(e.target.files[0]){handle=null;load(e.target.files[0]);}e.target.value="";};
-const dz=document.body;
-["dragover","dragenter"].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();$("drop").classList.add("over");}));
-["dragleave","drop"].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();$("drop").classList.remove("over");}));
-dz.addEventListener("drop",e=>{const f=e.dataTransfer.files[0];if(f)load(f);});
+$("file").onchange = e => { if(e.target.files[0]){ handle = null; load(e.target.files[0]); } e.target.value = ""; };
+
+const dz = document.body;
+["dragover","dragenter"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); $("drop").classList.add("over"); }));
+["dragleave","drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); $("drop").classList.remove("over"); }));
+dz.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if(f){ handle = null; load(f); } });
 </script>
 </body>
 </html>
