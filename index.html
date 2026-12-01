@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Editor de XLSX</title>
+<style>
+:root{--bg:#f6f7f9;--surface:#fff;--text:#1d2430;--muted:#6b7482;--border:#d9dde3;--head:#eef0f4;--accent:#1f7a4d;--accent-t:#fff;--sel:#e3f3ea;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171c;--surface:#1c2027;--text:#e6e9ee;--muted:#98a1ae;--border:#2f3540;--head:#252a33;--accent:#3fb97d;--accent-t:#0b1a12;--sel:#1f3a2c}}
+:root[data-theme="dark"]{--bg:#14171c;--surface:#1c2027;--text:#e6e9ee;--muted:#98a1ae;--border:#2f3540;--head:#252a33;--accent:#3fb97d;--accent-t:#0b1a12;--sel:#1f3a2c}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{padding:16px 16px 8px}
+h1{font-size:20px;margin:0 0 4px}
+p.sub{margin:0;color:var(--muted);font-size:13px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:8px 16px;align-items:center}
+button,label.btn{font:inherit;font-size:14px;padding:8px 12px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:8px;cursor:pointer}
+button:hover,label.btn:hover{border-color:var(--accent)}
+button.primary,label.primary{background:var(--accent);color:var(--accent-t);border-color:var(--accent);font-weight:600}
+button:disabled{opacity:.45;cursor:not-allowed}
+input[type=file]{display:none}
+.sep{width:1px;height:24px;background:var(--border)}
+#drop{margin:8px 16px;padding:28px;border:2px dashed var(--border);border-radius:12px;text-align:center;color:var(--muted)}
+#drop.over{border-color:var(--accent);background:var(--sel)}
+#tabs{display:flex;gap:4px;padding:0 16px;overflow-x:auto}
+#tabs button{border-radius:8px 8px 0 0;border-bottom:none;white-space:nowrap}
+#tabs button.on{background:var(--accent);color:var(--accent-t);border-color:var(--accent)}
+.wrap{margin:0 16px 16px;overflow:auto;max-height:68vh;border:1px solid var(--border);border-radius:0 8px 8px 8px;background:var(--surface)}
+table{border-collapse:collapse;font-size:14px}
+th{position:sticky;top:0;background:var(--head);color:var(--muted);font-weight:600;z-index:1}
+th.rn{left:0;z-index:2}
+td.rn{position:sticky;left:0;background:var(--head);color:var(--muted);text-align:center}
+th,td{border:1px solid var(--border);padding:4px 8px;min-width:90px;max-width:320px}
+td.rn,th.rn{min-width:44px}
+td[contenteditable]{outline:none;white-space:pre-wrap}
+td[contenteditable]:focus{background:var(--sel);box-shadow:inset 0 0 0 2px var(--accent)}
+#status{padding:0 16px 16px;color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Editor de XLSX</h1>
+  <p class="sub">Tudo roda no seu navegador — o arquivo não é enviado a nenhum servidor.</p>
+</header>
+<div class="bar">
+  <label class="btn primary">Abrir arquivo<input type="file" id="file" accept=".xlsx,.xls,.xlsm,.csv"></label>
+  <button id="new">Nova planilha</button>
+  <button id="saveChanges" class="primary" disabled>Salvar alterações</button>
+  <button id="save" disabled>Baixar cópia</button>
+  <span class="sep"></span>
+  <button id="addRow" disabled>+ Linha</button>
+  <button id="delRow" disabled>− Linha</button>
+  <button id="addCol" disabled>+ Coluna</button>
+  <button id="delCol" disabled>− Coluna</button>
+  <button id="addSheet" disabled>+ Aba</button>
+</div>
+<div id="drop">Arraste um arquivo .xlsx aqui ou use “Abrir arquivo”.</div>
+<div id="tabs"></div>
+<div class="wrap" id="wrap" hidden><table id="grid"></table></div>
+<div id="status"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let sheets = {}, order = [], cur = null, sel = {r:0,c:0}, fname = "planilha.xlsx", handle = null;
+
+function colName(n){let s="";n++;while(n>0){const m=(n-1)%26;s=String.fromCharCode(65+m)+s;n=Math.floor((n-1)/26);}return s;}
+function setStatus(t){$("status").textContent=t;}
+function enable(){["save","saveChanges","addRow","delRow","addCol","delCol","addSheet"].forEach(i=>$(i).disabled=!cur);}
+
+function load(file){
+  fname = file.name.replace(/\.(xls|xlsm|csv)$/i,".xlsx");
+  const r = new FileReader();
+  r.onload = e => {
+    try{
+      const wb = XLSX.read(e.target.result,{type:"array"});
+      sheets = {}; order = wb.SheetNames.slice();
+      order.forEach(n=>{
+        const d = XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:""});
+        sheets[n] = d.length ? d : [[""]];
+      });
+      cur = order[0]; sel = {r:0,c:0};
+      $("drop").hidden = true; enable(); render();
+      setStatus("Arquivo carregado: "+file.name);
+    }catch(err){setStatus("Não foi possível ler o arquivo: "+err.message);}
+  };
+  r.readAsArrayBuffer(file);
+}
+
+function newBook(){
+  sheets = {"Planilha1": Array.from({length:20},()=>Array(8).fill(""))};
+  order = ["Planilha1"]; cur = "Planilha1"; handle = null; fname = "planilha.xlsx"; sel = {r:0,c:0};
+  $("drop").hidden = true; enable(); render(); setStatus("Nova planilha criada.");
+}
+
+function render(){
+  const d = sheets[cur], cols = Math.max(1,...d.map(r=>r.length));
+  d.forEach(r=>{while(r.length<cols) r.push("");});
+  $("tabs").innerHTML = order.map(n=>`<button data-s="${n.replace(/"/g,"&quot;")}" class="${n===cur?"on":""}">${n.replace(/</g,"&lt;")}</button>`).join("");
+  let h = '<thead><tr><th class="rn"></th>';
+  for(let c=0;c<cols;c++) h += `<th>${colName(c)}</th>`;
+  h += "</tr></thead><tbody>";
+  d.forEach((row,r)=>{
+    h += `<tr><td class="rn">${r+1}</td>`;
+    row.forEach((v,c)=>{h += `<td contenteditable="plaintext-only" data-r="${r}" data-c="${c}">${String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;")}</td>`;});
+    h += "</tr>";
+  });
+  $("grid").innerHTML = h + "</tbody>";
+  $("wrap").hidden = false;
+  const cell = document.querySelector(`td[data-r="${sel.r}"][data-c="${sel.c}"]`);
+  if(cell) cell.focus();
+}
+
+$("tabs").addEventListener("click",e=>{const b=e.target.closest("button");if(b){cur=b.dataset.s;sel={r:0,c:0};render();}});
+$("grid").addEventListener("focusin",e=>{const t=e.target;if(t.dataset&&t.dataset.r!==undefined)sel={r:+t.dataset.r,c:+t.dataset.c};});
+$("grid").addEventListener("input",e=>{
+  const t=e.target; if(t.dataset.r===undefined) return;
+  const v = t.textContent;
+  sheets[cur][+t.dataset.r][+t.dataset.c] = /^-?(0|[1-9]\d*)(\.\d+)?$/.test(v.trim()) ? Number(v) : v;
+});
+$("grid").addEventListener("keydown",e=>{
+  const t=e.target; if(t.dataset.r===undefined) return;
+  let r=+t.dataset.r,c=+t.dataset.c,m=true;
+  if(e.key==="Enter"&&!e.shiftKey) r++;
+  else if(e.key==="ArrowDown") r++;
+  else if(e.key==="ArrowUp") r--;
+  else if(e.key==="Tab") c+=e.shiftKey?-1:1;
+  else m=false;
+  if(!m) return;
+  e.preventDefault();
+  const n=document.querySelector(`td[data-r="${r}"][data-c="${c}"]`); if(n) n.focus();
+});
+
+$("addRow").onclick=()=>{const d=sheets[cur];d.splice(sel.r+1,0,Array(d[0].length).fill(""));sel.r++;render();};
+$("delRow").onclick=()=>{const d=sheets[cur];if(d.length<=1)return;d.splice(sel.r,1);sel.r=Math.min(sel.r,d.length-1);render();};
+$("addCol").onclick=()=>{sheets[cur].forEach(r=>r.splice(sel.c+1,0,""));sel.c++;render();};
+$("delCol").onclick=()=>{const d=sheets[cur];if(d[0].length<=1)return;d.forEach(r=>r.splice(sel.c,1));sel.c=Math.min(sel.c,d[0].length-1);render();};
+$("addSheet").onclick=()=>{
+  let i=order.length+1,n="Planilha"+i;while(sheets[n])n="Planilha"+(++i);
+  sheets[n]=Array.from({length:20},()=>Array(8).fill(""));order.push(n);cur=n;sel={r:0,c:0};render();
+};
+function buildWb(){
+  const wb=XLSX.utils.book_new();
+  order.forEach(n=>XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(sheets[n]),n.slice(0,31)));
+  return wb;
+}
+function download(note){
+  XLSX.writeFile(buildWb(),fname);
+  setStatus((note||"")+" Cópia baixada: "+fname+" (formatação e fórmulas originais não são preservadas).");
+}
+$("save").onclick=()=>download("");
+$("saveChanges").onclick=async()=>{
+  if(handle){
+    try{
+      const out=XLSX.write(buildWb(),{bookType:"xlsx",type:"array"});
+      const w=await handle.createWritable();
+      await w.write(out); await w.close();
+      setStatus("Alterações salvas em "+handle.name+" às "+new Date().toLocaleTimeString("pt-BR")+".");
+      return;
+    }catch(err){
+      download("Não foi possível gravar no arquivo original ("+err.message+").");
+      return;
+    }
+  }
+  download("Este navegador ou arquivo não permite gravar no original.");
+};
+$("new").onclick=newBook;
+document.querySelector("label.btn.primary").addEventListener("click",async e=>{
+  if(!window.showOpenFilePicker) return;
+  e.preventDefault();
+  try{
+    const [h]=await showOpenFilePicker({types:[{description:"Planilhas",accept:{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":[".xlsx",".xlsm"],"application/vnd.ms-excel":[".xls"],"text/csv":[".csv"]}}]});
+    const f=await h.getFile();
+    load(f);
+    handle=/\.xlsx$/i.test(f.name)?h:null;
+  }catch(err){ if(err.name!=="AbortError") $("file").click(); }
+});
+$("file").onchange=e=>{if(e.target.files[0]){handle=null;load(e.target.files[0]);}e.target.value="";};
+const dz=document.body;
+["dragover","dragenter"].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();$("drop").classList.add("over");}));
+["dragleave","drop"].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();$("drop").classList.remove("over");}));
+dz.addEventListener("drop",e=>{const f=e.dataTransfer.files[0];if(f)load(f);});
+</script>
+</body>
+</html>
