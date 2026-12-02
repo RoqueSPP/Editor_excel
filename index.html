@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Editor de XLSX</title>
+<title>Editor de Arquivos</title>
 <style>
 :root{--bg:#f6f7f9;--surface:#fff;--text:#1d2430;--muted:#6b7482;--border:#d9dde3;--head:#eef0f4;--accent:#1f7a4d;--accent-t:#fff;--sel:#e3f3ea;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -22,8 +22,32 @@ button.primary,label.primary{background:var(--accent);color:var(--accent-t);bord
 button:disabled{opacity:.45;cursor:not-allowed}
 input[type=file]{display:none}
 .sep{width:1px;height:24px;background:var(--border)}
-#drop{margin:8px 16px;padding:28px;border:2px dashed var(--border);border-radius:12px;text-align:center;color:var(--muted)}
-#drop.over{border-color:var(--accent);background:var(--sel)}
+.hint{margin:8px 16px;padding:28px;border:2px dashed var(--border);border-radius:12px;text-align:center;color:var(--muted)}
+body.dragging .hint{border-color:var(--accent);background:var(--sel)}
+
+/* Seletor de modo (Planilha / E-mail / Documento) */
+#modes{display:flex;gap:4px;margin:4px 16px 0;padding:4px;background:var(--head);border-radius:10px;width:fit-content;max-width:calc(100% - 32px);overflow-x:auto}
+#modes button{border:none;background:transparent;padding:6px 14px;border-radius:7px;white-space:nowrap}
+#modes button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+
+/* Leitor de e-mail */
+#mail{margin:0 16px 16px;padding:16px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
+#mail h2{font-size:18px;margin:0 0 10px;overflow-wrap:anywhere}
+#mMeta{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0;font-size:13px}
+#mMeta dt{color:var(--muted)}
+#mMeta dd{margin:0;overflow-wrap:anywhere}
+#mAtt{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#mAtt:empty{display:none}
+.att{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;max-width:100%}
+.att span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att small{color:var(--muted)}
+.att button{font-size:12px;padding:4px 8px}
+/* Fundo branco fixo: e-mails em HTML são desenhados para fundo claro. */
+#mBody{display:block;width:100%;height:70vh;margin-top:12px;border:1px solid var(--border);border-radius:8px;background:#fff}
+
+/* Visualizador de .docx */
+#docView{margin:0 16px 16px;overflow:auto;border-radius:12px}
+#docView:empty{display:none}
 #tabs{display:flex;gap:4px;padding:0 16px;overflow-x:auto}
 #tabs button{border-radius:8px 8px 0 0;border-bottom:none;white-space:nowrap}
 #tabs button.on{background:var(--accent);color:var(--accent-t);border-color:var(--accent)}
@@ -48,11 +72,18 @@ td.c:focus{white-space:pre-wrap;overflow:hidden;box-shadow:inset 0 0 0 2px #1f7a
 </head>
 <body>
 <header>
-  <h1>Editor de XLSX</h1>
+  <h1>Editor de Arquivos</h1>
   <p class="sub">Tudo roda no seu navegador — o arquivo não é enviado a nenhum servidor.</p>
 </header>
+<nav id="modes" role="tablist">
+  <button data-m="xlsx" class="on" role="tab">Planilha</button>
+  <button data-m="eml" role="tab">E-mail</button>
+  <button data-m="docx" role="tab">Documento</button>
+</nav>
+
+<section id="p-xlsx">
 <div class="bar">
-  <label class="btn primary">Abrir arquivo<input type="file" id="file" accept=".xlsx,.xls,.xlsm,.csv"></label>
+  <label class="btn primary" id="openXlsx">Abrir planilha<input type="file" id="file" accept=".xlsx,.xls,.xlsm,.csv"></label>
   <button id="new">Nova planilha</button>
   <button id="saveChanges" class="primary" disabled>Salvar alterações</button>
   <button id="save" disabled>Baixar cópia</button>
@@ -63,15 +94,43 @@ td.c:focus{white-space:pre-wrap;overflow:hidden;box-shadow:inset 0 0 0 2px #1f7a
   <button id="delCol" disabled>− Coluna</button>
   <button id="addSheet" disabled>+ Aba</button>
 </div>
-<div id="drop">Arraste um arquivo .xlsx aqui ou use “Abrir arquivo”.</div>
+<div class="hint" id="drop">Arraste um arquivo .xlsx aqui ou use “Abrir planilha”.</div>
 <div id="tabs"></div>
 <div class="wrap" id="wrap" hidden><table id="grid"></table></div>
+</section>
+
+<section id="p-eml" hidden>
+<div class="bar">
+  <label class="btn primary">Abrir e-mail<input type="file" id="emlFile" accept=".eml,message/rfc822"></label>
+  <button id="extImg" hidden>Mostrar imagens externas</button>
+</div>
+<div class="hint" id="emlDrop">Arraste um e-mail baixado (.eml) aqui ou use “Abrir e-mail”.</div>
+<article id="mail" hidden>
+  <h2 id="mSubject"></h2>
+  <dl id="mMeta"></dl>
+  <div id="mAtt"></div>
+  <!-- Sem allow-scripts nem allow-same-origin: o HTML do e-mail não executa código nem acessa esta página. -->
+  <iframe id="mBody" title="Corpo do e-mail" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
+</article>
+</section>
+
+<section id="p-docx" hidden>
+<div class="bar">
+  <label class="btn primary">Abrir documento<input type="file" id="docFile" accept=".docx"></label>
+</div>
+<div class="hint" id="docDrop">Arraste um arquivo .docx aqui ou use “Abrir documento”.</div>
+<div id="docView"></div>
+</section>
+
 <div id="status"></div>
 
 <!-- ExcelJS lê e grava estilos (fonte, cores, bordas, larguras, mesclagens).
      SheetJS fica só para abrir .xls/.csv e para aplicar formatos de número (SSF). -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js" integrity="sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" integrity="sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw" crossorigin="anonymous"></script>
+<!-- docx-preview desenha o .docx com páginas, fontes e tabelas; depende do JSZip para abrir o pacote. -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.5/dist/docx-preview.min.js" integrity="sha384-XETEC39BEI+1nILZ5N2gFQcu6ii4k3avoqyi4YwQMbs29xkt01EKMqd9rFvic0Wu" crossorigin="anonymous"></script>
 <script>
 const $ = id => document.getElementById(id);
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -496,7 +555,7 @@ $("saveChanges").onclick = async () => {
 };
 
 $("new").onclick = newBook;
-document.querySelector("label.btn.primary").addEventListener("click", async e => {
+$("openXlsx").addEventListener("click", async e => {
   if(!window.showOpenFilePicker) return;
   e.preventDefault();
   try{
@@ -509,10 +568,284 @@ document.querySelector("label.btn.primary").addEventListener("click", async e =>
 });
 $("file").onchange = e => { if(e.target.files[0]){ handle = null; load(e.target.files[0]); } e.target.value = ""; };
 
+
+// ========== Leitor de e-mail (.eml) ==========
+// Parser MIME próprio: o formato é texto simples e evita mais uma dependência externa.
+// Trabalha com strings "binárias" (1 caractere = 1 byte) e só converte para texto
+// depois de saber o charset de cada parte.
+
+function bytesToBin(bytes){
+  let s = "";
+  for(let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return s;
+}
+const binToBytes = s => Uint8Array.from(s, ch => ch.charCodeAt(0));
+
+function decodeBytes(bytes, charset){
+  try{ return new TextDecoder(charset || "utf-8").decode(bytes); }
+  catch{ return new TextDecoder("utf-8").decode(bytes); }
+}
+
+// Cabeçalhos às vezes chegam em UTF-8 cru (sem codificação RFC 2047).
+function binHeaderToText(s){
+  try{ return new TextDecoder("utf-8", {fatal: true}).decode(binToBytes(s)); }catch{ return s; }
+}
+
+const ENCODED_WORD = /=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g;
+
+// Palavras codificadas vizinhas são decodificadas juntas: o remetente pode partir
+// um caractere UTF-8 de vários bytes entre duas palavras.
+function decodeWords(raw){
+  const s = binHeaderToText(raw);
+  return s.replace(/=\?[^?]+\?[BbQq]\?[^?]*\?=(?:\s*=\?[^?]+\?[BbQq]\?[^?]*\?=)*/g, run => {
+    let out = "", charset = null, buf = "";
+    const flush = () => { if(buf) out += decodeBytes(binToBytes(buf), charset); buf = ""; };
+    for(const [, cs, enc, text] of run.matchAll(ENCODED_WORD)){
+      if(cs.toLowerCase() !== charset){ flush(); charset = cs.toLowerCase(); }
+      buf += enc.toUpperCase() === "B"
+        ? safeAtob(text)
+        : text.replace(/_/g, " ").replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    }
+    flush();
+    return out;
+  });
+}
+
+function safeAtob(b64){
+  try{ return atob(b64.replace(/[^A-Za-z0-9+/=]/g, "")); }catch{ return ""; }
+}
+
+function parseHeaders(text){
+  const h = {};
+  // Desdobra linhas de continuação (que começam com espaço ou tab).
+  text.replace(/\r?\n(?=[ \t])/g, "").split(/\r?\n/).forEach(line => {
+    const i = line.indexOf(":");
+    if(i > 0) (h[line.slice(0, i).trim().toLowerCase()] ??= []).push(line.slice(i + 1).trim());
+  });
+  return h;
+}
+
+// Parâmetros como charset, boundary e filename, incluindo a forma estendida
+// do RFC 2231 (filename*=utf-8''...), comum em anexos com acento.
+function parseParams(str){
+  const out = {}, ext = {};
+  for(const [, key, val] of str.matchAll(/;\s*([^=\s;]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/g)){
+    const k = key.toLowerCase();
+    let v = val.trim();
+    if(v.startsWith('"')) v = v.slice(1, -1).replace(/\\(.)/g, "$1");
+    const m = k.match(/^([^*]+)\*(\d+)?(\*)?$/);
+    if(m) (ext[m[1]] ??= []).push({i: +(m[2] || 0), v, enc: !!m[3] || m[2] === undefined});
+    else out[k] = decodeWords(v);
+  }
+  for(const [k, parts] of Object.entries(ext)){
+    parts.sort((a, b) => a.i - b.i);
+    let charset = "utf-8", bin = "";
+    parts.forEach((p, idx) => {
+      let v = p.v;
+      if(!p.enc){ bin += v; return; }
+      if(idx === 0){
+        const cm = v.match(/^([^']*)'[^']*'(.*)$/);
+        if(cm){ charset = cm[1] || charset; v = cm[2]; }
+      }
+      bin += v.replace(/%([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    });
+    out[k] = decodeBytes(binToBytes(bin), charset);
+  }
+  return out;
+}
+
+const headerValue = (v = "") => ({value: v.split(";")[0].trim().toLowerCase(), params: parseParams(v)});
+
+function parsePart(bin){
+  const sep = bin.search(/\r?\n\r?\n/);
+  const headText = sep < 0 ? bin : bin.slice(0, sep);
+  const body = sep < 0 ? "" : bin.slice(sep).replace(/^\r?\n\r?\n/, "");
+  const headers = parseHeaders(headText);
+  const part = {
+    headers, body,
+    ct: headerValue((headers["content-type"] || ["text/plain"])[0]),
+    cd: headerValue((headers["content-disposition"] || [""])[0]),
+    children: [],
+  };
+  const boundary = part.ct.params.boundary;
+  if(part.ct.value.startsWith("multipart/") && boundary){
+    const pieces = body.split("--" + boundary);
+    // pieces[0] é o preâmbulo; a última parte começa com "--" (fim do multipart).
+    for(const piece of pieces.slice(1)){
+      if(piece.startsWith("--")) break;
+      part.children.push(parsePart(piece.replace(/^\r?\n/, "").replace(/\r?\n$/, "")));
+    }
+  }
+  return part;
+}
+
+const firstHeader = (part, name) => (part.headers[name] || [])[0] || "";
+
+function partBytes(part){
+  const enc = firstHeader(part, "content-transfer-encoding").toLowerCase();
+  if(enc === "base64") return binToBytes(safeAtob(part.body));
+  if(enc === "quoted-printable")
+    return binToBytes(part.body.replace(/=\r?\n/g, "").replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))));
+  return binToBytes(part.body);
+}
+
+const partText = part => decodeBytes(partBytes(part), part.ct.params.charset);
+
+function partBase64(part){
+  if(firstHeader(part, "content-transfer-encoding").toLowerCase() === "base64") return part.body.replace(/[^A-Za-z0-9+/=]/g, "");
+  return btoa(bytesToBin(partBytes(part)));
+}
+
+// Separa corpo (HTML/texto), imagens referenciadas por cid: e anexos.
+function collect(part, out){
+  const type = part.ct.value, disp = part.cd.value;
+  const name = part.cd.params.filename || part.ct.params.name;
+  if(type.startsWith("multipart/")){ part.children.forEach(ch => collect(ch, out)); return; }
+  if(type === "message/rfc822"){ out.attachments.push({name: name || "mensagem anexada.eml", part}); return; }
+  const isBody = disp !== "attachment" && !name;
+  if(isBody && type === "text/html" && out.html == null){ out.html = partText(part); return; }
+  if(isBody && type === "text/plain" && out.text == null){ out.text = partText(part); return; }
+  const cid = firstHeader(part, "content-id").replace(/[<>]/g, "").trim();
+  out.attachments.push({name: name || "anexo-" + (out.attachments.length + 1), part, cid});
+}
+
+function parseEmail(bytes){
+  const root = parsePart(bytesToBin(bytes));
+  const mail = {root, html: null, text: null, attachments: []};
+  collect(root, mail);
+  if(mail.html == null){
+    const t = mail.text || "";
+    mail.html = `<pre style="white-space:pre-wrap;font:14px/1.5 system-ui,sans-serif;margin:0">${esc(t)}</pre>`;
+  }
+  // Troca cid: por data: URL; imagens usadas no corpo deixam de aparecer como anexo.
+  const used = new Set();
+  mail.html = mail.html.replace(/cid:([^"'\s)>]+)/gi, (m, id) => {
+    const att = mail.attachments.find(a => a.cid && (a.cid === id || a.cid === decodeURIComponentSafe(id)));
+    if(!att) return m;
+    used.add(att);
+    return `data:${att.part.ct.value};base64,${partBase64(att.part)}`;
+  });
+  mail.attachments = mail.attachments.filter(a => !used.has(a));
+  return mail;
+}
+
+function decodeURIComponentSafe(s){ try{ return decodeURIComponent(s); }catch{ return s; } }
+
+let mail = null, allowRemote = false;
+
+function showMailBody(){
+  // CSP no próprio documento do e-mail: bloqueia imagens externas por padrão,
+  // porque elas costumam ser pixels de rastreamento (o Outlook faz o mesmo).
+  const img = "data:" + (allowRemote ? " https: http:" : "");
+  const csp = `default-src 'none'; style-src 'unsafe-inline' data:; font-src data:; img-src ${img}`;
+  $("mBody").srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">` + mail.html;
+  $("extImg").hidden = allowRemote || !/(src\s*=\s*["']?|url\(\s*["']?)https?:/i.test(mail.html);
+}
+
+function formatSize(n){
+  return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1).replace(".", ",") + " MB";
+}
+
+function formatDate(raw){
+  const d = new Date(raw);
+  return isNaN(d) ? raw : d.toLocaleString("pt-BR", {dateStyle: "full", timeStyle: "short"});
+}
+
+async function openEml(file){
+  try{
+    mail = parseEmail(new Uint8Array(await file.arrayBuffer()));
+    allowRemote = false;
+    const h = name => decodeWords(firstHeader(mail.root, name));
+    $("mSubject").textContent = h("subject") || "(sem assunto)";
+    $("mMeta").innerHTML = [["De", h("from")], ["Para", h("to")], ["Cc", h("cc")], ["Data", formatDate(h("date"))]]
+      .filter(([, v]) => v)
+      .map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
+    $("mAtt").innerHTML = mail.attachments.map((a, i) => {
+      const size = partBytes(a.part).length;
+      const canOpen = targetMode(a.name) || a.part.ct.value === "message/rfc822";
+      return `<div class="att" title="${esc(a.name)}"><span>${esc(a.name)}</span><small>${formatSize(size)}</small>` +
+        (canOpen ? `<button data-open="${i}">Abrir</button>` : "") + `<button data-dl="${i}">Baixar</button></div>`;
+    }).join("");
+    showMailBody();
+    $("emlDrop").hidden = true; $("mail").hidden = false;
+    setStatus("E-mail carregado: " + file.name);
+  }catch(err){ setStatus("Não foi possível ler o e-mail: " + err.message); }
+}
+
+function attachmentFile(a){
+  let name = a.name;
+  if(a.part.ct.value === "message/rfc822" && !/\.eml$/i.test(name)) name += ".eml";
+  return new File([partBytes(a.part)], name, {type: a.part.ct.value});
+}
+
+$("mAtt").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if(!b) return;
+  const file = attachmentFile(mail.attachments[+(b.dataset.open ?? b.dataset.dl)]);
+  if(b.dataset.open !== undefined) return openAny(file);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+$("extImg").onclick = () => { allowRemote = true; showMailBody(); };
+$("emlFile").onchange = e => { if(e.target.files[0]) openEml(e.target.files[0]); e.target.value = ""; };
+
+// ========== Visualizador de documentos (.docx) ==========
+
+async function openDocx(file){
+  const view = $("docView");
+  try{
+    view.innerHTML = "";
+    await docx.renderAsync(await file.arrayBuffer(), view, null, {inWrapper: true, ignoreLastRenderedPageBreak: true});
+    $("docDrop").hidden = true;
+    setStatus("Documento carregado: " + file.name + " (somente leitura).");
+  }catch(err){
+    view.innerHTML = "";
+    setStatus("Não foi possível ler o documento: " + err.message);
+  }
+}
+
+$("docFile").onchange = e => { if(e.target.files[0]) openDocx(e.target.files[0]); e.target.value = ""; };
+
+// ========== Modos e roteamento por tipo de arquivo ==========
+
+function setMode(m){
+  ["xlsx", "eml", "docx"].forEach(k => $("p-" + k).hidden = k !== m);
+  document.querySelectorAll("#modes button").forEach(b => {
+    b.classList.toggle("on", b.dataset.m === m);
+    b.setAttribute("aria-selected", b.dataset.m === m);
+  });
+}
+$("modes").addEventListener("click", e => { const b = e.target.closest("button"); if(b) setMode(b.dataset.m); });
+
+function targetMode(name){
+  const ext = (name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase();
+  if(["xlsx", "xlsm", "xls", "csv"].includes(ext)) return "xlsx";
+  if(ext === "eml") return "eml";
+  if(ext === "docx") return "docx";
+  return null;
+}
+
+// Qualquer arquivo solto na página (ou anexo aberto) vai para o modo certo.
+function openAny(file){
+  const m = targetMode(file.name);
+  if(!m){
+    setStatus(/\.doc$/i.test(file.name)
+      ? "O formato .doc antigo não é suportado; salve como .docx no Word."
+      : "Tipo de arquivo não suportado: " + file.name);
+    return;
+  }
+  setMode(m);
+  if(m === "xlsx"){ handle = null; load(file); }
+  else if(m === "eml") openEml(file);
+  else openDocx(file);
+}
+
 const dz = document.body;
-["dragover","dragenter"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); $("drop").classList.add("over"); }));
-["dragleave","drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); $("drop").classList.remove("over"); }));
-dz.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if(f){ handle = null; load(f); } });
+["dragover","dragenter"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("dragging"); }));
+["dragleave","drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("dragging"); }));
+dz.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if(f) openAny(f); });
 </script>
 </body>
 </html>
