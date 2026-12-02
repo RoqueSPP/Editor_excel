@@ -48,6 +48,8 @@ body.dragging .hint{border-color:var(--accent);background:var(--sel)}
 /* Visualizador de .docx */
 #docView{margin:0 16px 16px;overflow:auto;border-radius:12px}
 #docView:empty{display:none}
+#docView.editing article{outline:none;cursor:text}
+#docView.editing section.docx{box-shadow:0 0 0 2px var(--accent)}
 #tabs{display:flex;gap:4px;padding:0 16px;overflow-x:auto}
 #tabs button{border-radius:8px 8px 0 0;border-bottom:none;white-space:nowrap}
 #tabs button.on{background:var(--accent);color:var(--accent-t);border-color:var(--accent)}
@@ -59,6 +61,10 @@ body.dragging .hint{border-color:var(--accent);background:var(--sel)}
 table{border-collapse:collapse;table-layout:fixed;color:#000;font:11pt/1.2 Calibri,Carlito,"Segoe UI",Arial,sans-serif}
 th{position:sticky;top:0;background:var(--head);color:var(--muted);font:600 12px system-ui,sans-serif;border:1px solid var(--border);padding:3px 0;z-index:1}
 th.rn{left:0;z-index:2}
+/* Alça de redimensionar na borda direita do cabeçalho; larga o bastante para acertar com o mouse. */
+th .rz{position:absolute;top:0;right:-4px;width:8px;height:100%;cursor:col-resize;z-index:3}
+th .rz:hover,body.resizing th .rz.on{background:var(--accent);opacity:.5}
+body.resizing{cursor:col-resize;user-select:none}
 td.rn{position:sticky;left:0;background:var(--head);color:var(--muted);font:12px system-ui,sans-serif;text-align:center;border:1px solid var(--border);z-index:1}
 td.c{padding:0 3px;overflow:hidden;white-space:nowrap;vertical-align:bottom;outline:none}
 /* Linhas de grade via sombra, e não via borda: com border-collapse, uma borda cinza
@@ -103,6 +109,7 @@ td.c:focus{white-space:pre-wrap;overflow:hidden;box-shadow:inset 0 0 0 2px #1f7a
 <div class="bar">
   <label class="btn primary">Abrir e-mail<input type="file" id="emlFile" accept=".eml,message/rfc822"></label>
   <button id="extImg" hidden>Mostrar imagens externas</button>
+  <button id="mailClose" disabled>Fechar e-mail</button>
 </div>
 <div class="hint" id="emlDrop">Arraste um e-mail baixado (.eml) aqui ou use “Abrir e-mail”.</div>
 <article id="mail" hidden>
@@ -117,6 +124,11 @@ td.c:focus{white-space:pre-wrap;overflow:hidden;box-shadow:inset 0 0 0 2px #1f7a
 <section id="p-docx" hidden>
 <div class="bar">
   <label class="btn primary">Abrir documento<input type="file" id="docFile" accept=".docx"></label>
+  <button id="docEdit" disabled>Editar</button>
+  <button id="docSave" class="primary" hidden>Salvar .docx</button>
+  <button id="docCancel" hidden>Descartar edição</button>
+  <span class="sep"></span>
+  <button id="docClose" disabled>Fechar documento</button>
 </div>
 <div class="hint" id="docDrop">Arraste um arquivo .docx aqui ou use “Abrir documento”.</div>
 <div id="docView"></div>
@@ -357,8 +369,8 @@ function render(){
     if(def && def.hidden) continue;
     const w = def && def.width ? colPx(def.width) : defW;
     visibleCols.push(c); total += w;
-    colgroup += `<col style="width:${w}px">`;
-    head += `<th>${colName(c)}</th>`;
+    colgroup += `<col data-col="${c}" style="width:${w}px">`;
+    head += `<th>${colName(c)}<span class="rz" data-col="${c}" title="Arraste para ajustar a largura; duplo clique ajusta ao conteúdo"></span></th>`;
   }
 
   let body = "<tbody>";
@@ -440,6 +452,72 @@ function newBook(){
 // ---------- Edição ----------
 
 const grid = $("grid");
+
+// ---------- Largura das colunas ----------
+
+const pxToWidth = px => Math.max(0, Math.round((px - 5) / 7 * 100) / 100);   // inverso de colPx
+
+// Aplica a largura na tela e no ExcelJS, para que ela vá junto ao salvar.
+function setColumnWidth(c, px){
+  const col = grid.querySelector(`col[data-col="${c}"]`);
+  if(!col) return;
+  const delta = px - parseFloat(col.style.width);
+  col.style.width = px + "px";
+  grid.style.width = (parseFloat(grid.style.width) + delta) + "px";
+  wb.worksheets[cur].getColumn(c).width = pxToWidth(px);
+}
+
+let resizing = null;   // {c, startX, startPx, handle}
+
+grid.addEventListener("pointerdown", e => {
+  const h = e.target.closest(".rz");
+  if(!h) return;
+  e.preventDefault();   // não deixa o clique tirar o foco/seleção da célula
+  const c = +h.dataset.col;
+  resizing = {c, startX: e.clientX, startPx: parseFloat(grid.querySelector(`col[data-col="${c}"]`).style.width), handle: h};
+  h.setPointerCapture(e.pointerId);
+  h.classList.add("on");
+  document.body.classList.add("resizing");
+});
+
+grid.addEventListener("pointermove", e => {
+  if(!resizing) return;
+  const px = Math.max(16, Math.round(resizing.startPx + e.clientX - resizing.startX));
+  setColumnWidth(resizing.c, px);
+  setStatus(`Coluna ${colName(resizing.c)}: largura ${pxToWidth(px).toFixed(2).replace(".", ",")} (${px} px)`);
+});
+
+const endResize = () => {
+  if(!resizing) return;
+  resizing.handle.classList.remove("on");
+  document.body.classList.remove("resizing");
+  resizing = null;
+};
+grid.addEventListener("pointerup", endResize);
+grid.addEventListener("pointercancel", endResize);
+
+// Duplo clique: ajusta ao maior conteúdo da coluna, como no Excel.
+grid.addEventListener("dblclick", e => {
+  const h = e.target.closest(".rz");
+  if(!h) return;
+  const c = +h.dataset.col;
+  const ctx2d = document.createElement("canvas").getContext("2d");
+  let max = 0;
+  // Células mescladas (colspan) não entram: a largura delas é dividida entre várias colunas.
+  grid.querySelectorAll(`td[data-c="${c}"]:not([colspan])`).forEach(td => {
+    const text = td.textContent;
+    if(!text) return;
+    const cs = getComputedStyle(td);
+    ctx2d.font = cs.font;
+    const lines = text.split("\n").map(l => ctx2d.measureText(l).width);
+    max = Math.max(max, ...lines, 0);
+  });
+  // Folga para padding e bordas; limite evita colunas gigantes com textos longos.
+  const px = max ? Math.min(600, Math.ceil(max + 12)) : colPx(wb.worksheets[cur].properties.defaultColWidth);
+  setColumnWidth(c, px);
+  setStatus(`Coluna ${colName(c)} ajustada ao conteúdo (${px} px).`);
+});
+
 
 grid.addEventListener("focusin", e => {
   const td = e.target;
@@ -767,7 +845,7 @@ async function openEml(file){
         (canOpen ? `<button data-open="${i}">Abrir</button>` : "") + `<button data-dl="${i}">Baixar</button></div>`;
     }).join("");
     showMailBody();
-    $("emlDrop").hidden = true; $("mail").hidden = false;
+    $("emlDrop").hidden = true; $("mail").hidden = false; $("mailClose").disabled = false;
     setStatus("E-mail carregado: " + file.name);
   }catch(err){ setStatus("Não foi possível ler o e-mail: " + err.message); }
 }
@@ -791,22 +869,227 @@ $("mAtt").addEventListener("click", e => {
 $("extImg").onclick = () => { allowRemote = true; showMailBody(); };
 $("emlFile").onchange = e => { if(e.target.files[0]) openEml(e.target.files[0]); e.target.value = ""; };
 
-// ========== Visualizador de documentos (.docx) ==========
+$("mailClose").onclick = () => {
+  mail = null; allowRemote = false;
+  // Limpar o srcdoc libera da memória o HTML e as imagens embutidas do e-mail.
+  $("mBody").srcdoc = "";
+  $("mail").hidden = true; $("extImg").hidden = true; $("mailClose").disabled = true;
+  $("emlDrop").hidden = false;
+  setStatus("E-mail fechado.");
+};
+
+// ========== Documentos (.docx): visualizar e editar ==========
+// A edição é feita no próprio documento desenhado. Para salvar sem perder a formatação,
+// cada parágrafo do XML recebe um marcador (bookmark) só na cópia usada para desenhar;
+// o docx-preview transforma o marcador em <span id>, o que liga cada <p> da tela ao
+// <w:p> original. Na hora de salvar, só os parágrafos com texto alterado são reescritos.
+
+const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const MARK = "__ed";   // prefixo dos marcadores; não vai para o arquivo salvo
+
+// doc = {name, buffer, editing, zip, xml (DOM original), before (texto inicial de cada parágrafo)}
+let doc = null;
+
+async function renderDocx(buffer, extra = {}){
+  const view = $("docView");
+  view.innerHTML = "";
+  await docx.renderAsync(buffer, view, null, {inWrapper: true, ignoreLastRenderedPageBreak: true, ...extra});
+}
+
+function updateDocButtons(){
+  const editing = !!(doc && doc.editing);
+  $("docEdit").disabled = !doc; $("docEdit").hidden = editing;
+  $("docSave").hidden = !editing; $("docCancel").hidden = !editing;
+  $("docClose").disabled = !doc;
+  $("docView").classList.toggle("editing", editing);
+}
 
 async function openDocx(file){
-  const view = $("docView");
+  if(doc && doc.editing && countDocChanges() && !confirm("Descartar as alterações do documento atual?")) return;
   try{
-    view.innerHTML = "";
-    await docx.renderAsync(await file.arrayBuffer(), view, null, {inWrapper: true, ignoreLastRenderedPageBreak: true});
+    const buffer = await file.arrayBuffer();
+    await renderDocx(buffer);
+    doc = {name: file.name, buffer, editing: false};
     $("docDrop").hidden = true;
-    setStatus("Documento carregado: " + file.name + " (somente leitura).");
+    setStatus("Documento carregado: " + file.name);
   }catch(err){
-    view.innerHTML = "";
+    $("docView").innerHTML = "";
+    doc = null;
     setStatus("Não foi possível ler o documento: " + err.message);
+  }
+  updateDocButtons();
+}
+
+const bodyParagraphs = xml => [...xml.getElementsByTagNameNS(W_NS, "body")[0].getElementsByTagNameNS(W_NS, "p")];
+
+async function startDocEdit(){
+  try{
+    const zip = await JSZip.loadAsync(doc.buffer);
+    const xmlText = await zip.file("word/document.xml").async("string");
+    const parser = new DOMParser();
+    const xml = parser.parseFromString(xmlText, "application/xml");
+    const marked = parser.parseFromString(xmlText, "application/xml");
+
+    bodyParagraphs(marked).forEach((p, i) => {
+      const bm = marked.createElementNS(W_NS, "w:bookmarkStart");
+      bm.setAttributeNS(W_NS, "w:id", String(900000 + i));
+      bm.setAttributeNS(W_NS, "w:name", MARK + i);
+      // Depois de <w:pPr>, que precisa ser o primeiro filho do parágrafo.
+      const pPr = p.firstElementChild && p.firstElementChild.localName === "pPr" ? p.firstElementChild : null;
+      p.insertBefore(bm, pPr ? pPr.nextSibling : p.firstChild);
+    });
+
+    // Uma cópia separada do pacote: o zip original fica intacto para salvar.
+    const renderZip = await JSZip.loadAsync(doc.buffer);
+    renderZip.file("word/document.xml", new XMLSerializer().serializeToString(marked));
+    // Sem quebra de páginas: um parágrafo partido em duas páginas viraria dois <p> e perderia o vínculo.
+    await renderDocx(await renderZip.generateAsync({type: "arraybuffer"}), {breakPages: false});
+
+    Object.assign(doc, {editing: true, zip, xml, before: new Map()});
+    scanDocParagraphs((i, text) => doc.before.set(i, text));
+    // plaintext-only: aceita digitação, mas não negrito/colagem com estilo que não teriam como ser salvos.
+    $("docView").querySelectorAll("article").forEach(a => a.contentEditable = "plaintext-only");
+    updateDocButtons();
+    setStatus("Modo de edição: altere o texto direto no documento e clique em “Salvar .docx”.");
+  }catch(err){
+    setStatus("Não foi possível entrar em edição: " + err.message);
   }
 }
 
+// Texto de um parágrafo como o usuário vê: tabulação vira \t e quebra de linha vira \n.
+function paragraphText(p){
+  let s = "";
+  const walk = node => {
+    for(const ch of node.childNodes){
+      if(ch.nodeType === 3) s += ch.nodeValue.replace(/ /g, "\t");
+      else if(ch.nodeName === "BR") s += "\n";
+      else walk(ch);
+    }
+  };
+  walk(p);
+  return s;
+}
+
+// Percorre os marcadores em ordem. Se dois marcadores caem no mesmo <p> (o usuário juntou
+// parágrafos apagando a quebra), o primeiro é o dono e o segundo conta como apagado (text = null).
+function scanDocParagraphs(fn){
+  const claimed = new Set();
+  const total = bodyParagraphs(doc.xml).length;
+  for(let i = 0; i < total; i++){
+    const mark = document.getElementById(MARK + i);
+    const p = mark && mark.closest("p");
+    if(!p || claimed.has(p)){ fn(i, null); continue; }
+    claimed.add(p);
+    fn(i, paragraphText(p));
+  }
+}
+
+function countDocChanges(){
+  if(!doc || !doc.editing) return 0;
+  let n = 0;
+  scanDocParagraphs((i, text) => { if(doc.before.has(i) && doc.before.get(i) !== text) n++; });
+  return n;
+}
+
+// Elementos de um run que são "só texto"; runs com imagem, campo, etc. ficam intactos.
+const TEXT_RUN_PARTS = new Set(["rPr", "t", "br", "tab", "cr", "softHyphen", "noBreakHyphen", "lastRenderedPageBreak", "sym"]);
+
+function rewriteParagraph(wp, text){
+  const xml = wp.ownerDocument;
+  const runs = [...wp.getElementsByTagNameNS(W_NS, "r")].filter(r => {
+    // Ignora runs de parágrafos aninhados (caixas de texto dentro de desenhos).
+    let el = r.parentNode;
+    while(el && !(el.localName === "p" && el.namespaceURI === W_NS)) el = el.parentNode;
+    return el === wp && [...r.children].every(ch => TEXT_RUN_PARTS.has(ch.localName));
+  });
+
+  // O novo texto herda a formatação do primeiro trecho do parágrafo.
+  const rPr = runs[0] && [...runs[0].children].find(ch => ch.localName === "rPr");
+  const run = xml.createElementNS(W_NS, "w:r");
+  if(rPr) run.appendChild(rPr.cloneNode(true));
+  text.split("\n").forEach((line, li) => {
+    if(li) run.appendChild(xml.createElementNS(W_NS, "w:br"));
+    line.split("\t").forEach((piece, ti) => {
+      if(ti) run.appendChild(xml.createElementNS(W_NS, "w:tab"));
+      if(!piece) return;
+      const t = xml.createElementNS(W_NS, "w:t");
+      t.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
+      t.textContent = piece;
+      run.appendChild(t);
+    });
+  });
+
+  if(runs.length) runs[0].parentNode.insertBefore(run, runs[0]);
+  else wp.appendChild(run);
+  runs.forEach(r => r.remove());
+}
+
+async function saveDocx(){
+  const paragraphs = bodyParagraphs(doc.xml);
+  let changed = 0;
+  scanDocParagraphs((i, text) => {
+    if(!doc.before.has(i) || doc.before.get(i) === text) return;
+    changed++;
+    const wp = paragraphs[i];
+    // Célula de tabela exige ao menos um parágrafo: nesse caso só esvazia.
+    const onlyInCell = wp.parentNode.localName === "tc" && wp.parentNode.getElementsByTagNameNS(W_NS, "p").length === 1;
+    if(text === null && !onlyInCell) wp.remove();
+    else rewriteParagraph(wp, text || "");
+  });
+
+  doc.zip.file("word/document.xml", new XMLSerializer().serializeToString(doc.xml));
+  const buffer = await doc.zip.generateAsync({type: "arraybuffer", compression: "DEFLATE"});
+  const saved = await saveBlob(new Blob([buffer], {type: DOCX_MIME}), doc.name);
+  if(!saved) return;   // usuário cancelou a janela de salvar: continua editando
+
+  doc.buffer = buffer; doc.editing = false;
+  await renderDocx(buffer);
+  updateDocButtons();
+  setStatus(`Documento salvo (${changed} parágrafo(s) alterado(s)): ${saved}`);
+}
+
+// Usa a janela "Salvar como" quando o navegador permite (dá para sobrescrever o original);
+// senão, baixa o arquivo. Retorna o nome salvo, ou null se o usuário cancelar.
+async function saveBlob(blob, name){
+  if(window.showSaveFilePicker){
+    try{
+      const h = await showSaveFilePicker({suggestedName: name, types: [{description: "Documento do Word", accept: {[DOCX_MIME]: [".docx"]}}]});
+      const w = await h.createWritable();
+      await w.write(blob); await w.close();
+      return h.name;
+    }catch(err){
+      if(err.name === "AbortError") return null;
+    }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return name + " (baixado)";
+}
+
+async function cancelDocEdit(){
+  if(countDocChanges() && !confirm("Descartar as alterações feitas no documento?")) return;
+  doc.editing = false;
+  await renderDocx(doc.buffer);
+  updateDocButtons();
+  setStatus("Edição descartada.");
+}
+
+function closeDocx(){
+  if(doc && doc.editing && countDocChanges() && !confirm("Fechar sem salvar as alterações?")) return;
+  doc = null;
+  $("docView").innerHTML = "";
+  $("docDrop").hidden = false;
+  updateDocButtons();
+  setStatus("Documento fechado.");
+}
+
 $("docFile").onchange = e => { if(e.target.files[0]) openDocx(e.target.files[0]); e.target.value = ""; };
+$("docEdit").onclick = startDocEdit;
+$("docSave").onclick = () => saveDocx().catch(err => setStatus("Não foi possível salvar: " + err.message));
+$("docCancel").onclick = cancelDocEdit;
+$("docClose").onclick = closeDocx;
 
 // ========== Modos e roteamento por tipo de arquivo ==========
 
